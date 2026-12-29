@@ -11,6 +11,7 @@ load_dotenv()
 ALLOWED_IDS = {int(x) for x in os.getenv("ALLOWED_IDS", "").split(",") if x.strip()}
 WAIT = 3 * 60      # сколько ждать ответа в режиме авто
 PAUSE = 60 * 60    # не чаще раза в час одному человеку
+URGENT = ("срочно", "urgent", "shoshilinch")
 
 TEXT = (
     "Привет! Я виртуальный ассистент, а мой шеф — {name} 😎\n"
@@ -88,6 +89,16 @@ async def on_message(message: Message, bot: Bot):
     if message.from_user.id == owner:
         cancel(key)
         return
+    text = (message.text or message.caption or "").lower()
+    if modes.get(owner, "авто") != "свободен" and any(word in text for word in URGENT):
+        try:
+            await bot.send_message(
+                owner,
+                f"🚨 СРОЧНО от {message.from_user.full_name}:\n{message.text or message.caption}",
+            )
+            await message.answer("🤖 Передал шефу, что это срочно 🚨")
+        except Exception as error:
+            print("Ошибка:", error)
 
     mode = modes.get(owner, "авто")
     if mode == "свободен" or key in pending:
