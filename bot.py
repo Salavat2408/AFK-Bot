@@ -3,6 +3,7 @@ import html
 import os
 import random
 import time
+import json
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -59,7 +60,24 @@ MODES = {
 }
 
 dp = Dispatcher()
-modes = {}       # режим каждого владельца
+
+MODES_FILE = "modes.json"
+
+
+def load_modes():
+    try:
+        with open(MODES_FILE, encoding="utf-8") as file:
+            return {int(owner): mode for owner, mode in json.load(file).items()}
+    except FileNotFoundError:
+        return {}
+
+
+def save_modes():
+    with open(MODES_FILE, "w", encoding="utf-8") as file:
+        json.dump(modes, file, ensure_ascii=False)
+
+
+modes = load_modes()     # режим каждого владельца
 pending = {}     # ключ: (владелец, собеседник)
 last_reply = {}
 missed = {}      # кто ждёт ответа
@@ -95,6 +113,7 @@ async def set_mode(message: Message):
 
     if action != "start":
         modes[owner] = action
+        save_modes()
         for key in list(last_reply):
             if key[0] == owner:
                 del last_reply[key]
