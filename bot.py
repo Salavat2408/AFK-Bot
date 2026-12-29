@@ -1,6 +1,7 @@
 import asyncio
 import os
 import time
+import random
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -13,12 +14,23 @@ WAIT = 3 * 60      # сколько ждать ответа в режиме ав
 PAUSE = 60 * 60    # не чаще раза в час одному человеку
 URGENT = ("срочно", "urgent", "shoshilinch")
 
-TEXT = (
+TEXTS = [
     "Привет! Я виртуальный ассистент, а мой шеф — {name} 😎\n"
-    "Шеф сейчас немного занят (или очень убедительно делает вид), "
-    "поэтому ответить не может.\n"
-    "Если что-то срочное, лучше позвони. Если прям пожар, то сначала 101 🚒"
-)
+    "Шеф сейчас немного занят (или очень убедительно делает вид).\n"
+    "Если срочно, лучше позвони.",
+
+    "🤖 Бип-боп. {name} временно вне зоны доступа к здравому смыслу и телефону.\n"
+    "Сообщение принято, ответ в пути (пешком).",
+
+    "Это автоответчик. {name} сейчас спасает мир 🦸\n"
+    "Ну или обедает. Ответит, как освободится.",
+
+    "Привет! Секретарь на связи 📋\n"
+    "Записал тебя в очередь к шефу по имени {name}. Ты в ней самый важный человек!",
+
+    "{name} сейчас не отвечает, зато отвечаю я, и я гораздо вежливее 😌\n"
+    "Если пожар, звони 101, а потом шефу.",
+]
 
 KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
@@ -47,7 +59,7 @@ missed = {}      # кто ждёт ответа
 async def answer_later(message: Message, key, name: str, delay: int):
     await asyncio.sleep(delay)
     try:
-        await message.answer(TEXT.format(name=name))
+        await message.answer(random.choice(TEXTS).format(name=name))
         last_reply[key] = time.time()
     except Exception as error:
         print("Ошибка:", error)
