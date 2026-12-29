@@ -21,11 +21,14 @@ TEXT = (
 )
 
 KEYBOARD = ReplyKeyboardMarkup(
-    keyboard=[[
-        KeyboardButton(text="/занят"),
-        KeyboardButton(text="/свободен"),
-        KeyboardButton(text="/авто"),
-    ]],
+    keyboard=[
+        [
+            KeyboardButton(text="/занят"),
+            KeyboardButton(text="/свободен"),
+            KeyboardButton(text="/авто"),
+        ],
+        [KeyboardButton(text="/кто")],
+    ],
     resize_keyboard=True,
 )
 
@@ -39,7 +42,7 @@ dp = Dispatcher()
 modes = {}       # режим каждого владельца
 pending = {}     # ключ: (владелец, собеседник)
 last_reply = {}
-
+missed = {}      # кто ждёт ответа
 
 async def answer_later(message: Message, key, name: str, delay: int):
     await asyncio.sleep(delay)
@@ -75,6 +78,14 @@ async def set_mode(message: Message, command):
                 cancel(key)
     await message.answer(MODES[modes.get(owner, "авто")], reply_markup=KEYBOARD)
 
+@dp.message(Command("кто"), F.from_user.id.in_(ALLOWED_IDS))
+async def who(message: Message):
+    lines = [
+        f"• {name}: сообщений {count}, последнее в {when}"
+        for (owner, _), (name, count, when) in missed.items()
+        if owner == message.from_user.id
+    ]
+    await message.answer("\n".join(lines) or "Никто не ждёт ответа 🎉", reply_markup=KEYBOARD)
 
 @dp.business_message()
 async def on_message(message: Message, bot: Bot):
@@ -88,7 +99,9 @@ async def on_message(message: Message, bot: Bot):
     # владелец сам написал: автоответ не нужен
     if message.from_user.id == owner:
         cancel(key)
+        missed.pop(key, None)
         return
+    
     text = (message.text or message.caption or "").lower()
     if modes.get(owner, "авто") != "свободен" and any(word in text for word in URGENT):
         try:
@@ -101,6 +114,10 @@ async def on_message(message: Message, bot: Bot):
             print("Ошибка:", error)
 
     mode = modes.get(owner, "авто")
+    if mode != "свободен":
+        count = missed[key][1] if key in missed else 0
+        missed[key] = (message.from_user.full_name, count + 1, time.strftime("%H:%M"))
+
     if mode == "свободен" or key in pending:
         return
     if time.time() - last_reply.get(key, 0) < PAUSE:
