@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 OWNER_ID = int(os.getenv("OWNER_ID") or 0)
-ACTIVE = 5 * 60    # столько после твоего сообщения считаем, что вы общаетесь
+WAIT = 3 * 60      # сколько ждать твоего ответа в режиме авто
 PAUSE = 60 * 60    # не чаще раза в час одному человеку
 
 TEXT = (
@@ -29,15 +29,33 @@ KEYBOARD = ReplyKeyboardMarkup(
 )
 
 MODES = {
-    "занят": "🔴 Занят: отвечаю всем друзьям.",
+    "занят": "🔴 Занят: отвечаю сразу.",
     "свободен": "🟢 Свободен: молчу.",
-    "авто": "🟡 Авто: отвечаю, если ты не писал в этот чат 5 минут.",
+    "авто": "🟡 Авто: отвечаю, если ты молчишь 3 минуты.",
 }
 
 dp = Dispatcher()
 mode = "авто"
-last_owner = {}
+pending = {}
 last_reply = {}
+
+
+async def answer_later(message: Message, bot: Bot, delay: int):
+    chat_id = message.chat.id
+    await asyncio.sleep(delay)
+    try:
+        connection = await bot.get_business_connection(message.business_connection_id)
+        await message.answer(TEXT.format(name=connection.user.first_name))
+        last_reply[chat_id] = time.time()
+    except Exception as error:
+        print("Ошибка:", error)
+    pending.pop(chat_id, None)
+
+
+def cancel(chat_id: int):
+    task = pending.pop(chat_id, None)
+    if task:
+        task.cancel()
 
 
 @dp.message(Command("id"))
@@ -51,6 +69,8 @@ async def set_mode(message: Message, command):
     if command.command != "start":
         mode = command.command
         last_reply.clear()
+        for chat_id in list(pending):
+            cancel(chat_id)
     await message.answer(MODES[mode], reply_markup=KEYBOARD)
 
 
@@ -58,22 +78,19 @@ async def set_mode(message: Message, command):
 async def on_message(message: Message, bot: Bot):
     chat_id = message.chat.id
 
-    # твоё сообщение (ответы самого бота не считаем)
+    # ты сам написал: автоответ не нужен
     if message.from_user.id != chat_id:
         if not message.sender_business_bot:
-            last_owner[chat_id] = time.time()
+            cancel(chat_id)
         return
 
-    if mode == "свободен":
+    if mode == "свободен" or chat_id in pending:
         return
-    if mode == "авто" and time.time() - last_owner.get(chat_id, 0) < ACTIVE:
-        return  # вы сейчас переписываетесь
     if time.time() - last_reply.get(chat_id, 0) < PAUSE:
         return
 
-    last_reply[chat_id] = time.time()
-    connection = await bot.get_business_connection(message.business_connection_id)
-    await message.answer(TEXT.format(name=connection.user.first_name))
+    delay = 0 if mode == "занят" else WAIT
+    pending[chat_id] = asyncio.create_task(answer_later(message, bot, delay))
 
 
 async def main():
