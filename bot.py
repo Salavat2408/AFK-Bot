@@ -8,8 +8,8 @@ from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from dotenv import load_dotenv
 
 load_dotenv()
-OWNER_ID = int(os.getenv("OWNER_ID") or 0)
-WAIT = 3 * 60      # сколько ждать твоего ответа в режиме авто
+ALLOWED_IDS = {int(x) for x in os.getenv("ALLOWED_IDS", "").split(",") if x.strip()}
+WAIT = 3 * 60      # сколько ждать ответа в режиме авто
 PAUSE = 60 * 60    # не чаще раза в час одному человеку
 
 TEXT = (
@@ -35,25 +35,23 @@ MODES = {
 }
 
 dp = Dispatcher()
-mode = "авто"
-pending = {}
+modes = {}       # режим каждого владельца
+pending = {}     # ключ: (владелец, собеседник)
 last_reply = {}
 
 
-async def answer_later(message: Message, bot: Bot, delay: int):
-    chat_id = message.chat.id
+async def answer_later(message: Message, key, name: str, delay: int):
     await asyncio.sleep(delay)
     try:
-        connection = await bot.get_business_connection(message.business_connection_id)
-        await message.answer(TEXT.format(name=connection.user.first_name))
-        last_reply[chat_id] = time.time()
+        await message.answer(TEXT.format(name=name))
+        last_reply[key] = time.time()
     except Exception as error:
         print("Ошибка:", error)
-    pending.pop(chat_id, None)
+    pending.pop(key, None)
 
 
-def cancel(chat_id: int):
-    task = pending.pop(chat_id, None)
+def cancel(key):
+    task = pending.pop(key, None)
     if task:
         task.cancel()
 
@@ -63,34 +61,43 @@ async def show_id(message: Message):
     await message.answer(f"Твой ID: {message.from_user.id}")
 
 
-@dp.message(Command("start", "занят", "свободен", "авто"), F.from_user.id == OWNER_ID)
+@dp.message(Command("start", "занят", "свободен", "авто"), F.from_user.id.in_(ALLOWED_IDS))
 async def set_mode(message: Message, command):
-    global mode
+    owner = message.from_user.id
     if command.command != "start":
-        mode = command.command
-        last_reply.clear()
-        for chat_id in list(pending):
-            cancel(chat_id)
-    await message.answer(MODES[mode], reply_markup=KEYBOARD)
+        modes[owner] = command.command
+        for key in list(last_reply):
+            if key[0] == owner:
+                del last_reply[key]
+        for key in list(pending):
+            if key[0] == owner:
+                cancel(key)
+    await message.answer(MODES[modes.get(owner, "авто")], reply_markup=KEYBOARD)
 
 
 @dp.business_message()
 async def on_message(message: Message, bot: Bot):
-    chat_id = message.chat.id
-
-    # ты сам написал: автоответ не нужен
-    if message.from_user.id != chat_id:
-        if not message.sender_business_bot:
-            cancel(chat_id)
+    connection = await bot.get_business_connection(message.business_connection_id)
+    owner = connection.user.id
+    if owner not in ALLOWED_IDS or message.sender_business_bot:
         return
 
-    if mode == "свободен" or chat_id in pending:
+    key = (owner, message.chat.id)
+
+    # владелец сам написал: автоответ не нужен
+    if message.from_user.id == owner:
+        cancel(key)
         return
-    if time.time() - last_reply.get(chat_id, 0) < PAUSE:
+
+    mode = modes.get(owner, "авто")
+    if mode == "свободен" or key in pending:
+        return
+    if time.time() - last_reply.get(key, 0) < PAUSE:
         return
 
     delay = 0 if mode == "занят" else WAIT
-    pending[chat_id] = asyncio.create_task(answer_later(message, bot, delay))
+    name = connection.user.first_name
+    pending[key] = asyncio.create_task(answer_later(message, key, name, delay))
 
 
 async def main():
