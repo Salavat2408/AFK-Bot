@@ -1,7 +1,8 @@
 import asyncio
+import html
 import os
-import time
 import random
+import time
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -15,31 +16,38 @@ PAUSE = 60 * 60    # не чаще раза в час одному челове�
 URGENT = ("срочно", "urgent", "shoshilinch")
 
 TEXTS = [
-    "Привет! Я виртуальный ассистент, а мой шеф — {name} 😎\n"
-    "Шеф сейчас немного занят (или очень убедительно делает вид).\n"
-    "Если срочно, лучше позвони.",
+    # курсив, имя скрыто
+    "<i>Привет! Я виртуальный ассистент, а мой шеф — </i>"
+    "<tg-spoiler>{name}</tg-spoiler><i>. Сейчас он занят.</i>",
 
-    "🤖 Бип-боп. {name} временно вне зоны доступа к здравому смыслу и телефону.\n"
-    "Сообщение принято, ответ в пути (пешком).",
+    # плов
+    "🤖 <b>Автоответчик на связи</b>\n"
+    "<blockquote>{name} сейчас занят</blockquote>\n"
+    "<tg-spoiler>Наверное, опять ест плов 🍚</tg-spoiler>",
 
-    "Это автоответчик. {name} сейчас спасает мир 🦸\n"
-    "Ну или обедает. Ответит, как освободится.",
+    "<code>ERROR 404: {name} не найден</code>\n"
+    "<i>Поиски продолжаются. Последний раз его видели у холодильника.</i>",
 
-    "Привет! Секретарь на связи 📋\n"
-    "Записал тебя в очередь к шефу по имени {name}. Ты в ней самый важный человек!",
+    "📋 <b>Секретарь {name} слушает</b>\n"
+    "Записал тебя в очередь. Перед тобой: <tg-spoiler>сон, чай и ещё чай ☕</tg-spoiler>",
 
-    "{name} сейчас не отвечает, зато отвечаю я, и я гораздо вежливее 😌\n"
-    "Если пожар, звони 101, а потом шефу.",
+    "🦸 <i>{name} сейчас спасает мир.</i>\n"
+    "<blockquote>Если мир подождёт, он ответит раньше.</blockquote>",
+
+    "🐢 <b>Ответ уже в пути!</b>\n"
+    "<i>Везёт черепаха. Отправитель: </i><tg-spoiler>{name}</tg-spoiler>",
+
+    "🔐 <b>Секретная информация</b>\n"
+    "Шеф по имени {name} сейчас <tg-spoiler>делает вид, что очень занят 😎</tg-spoiler>",
 ]
+
+BUTTONS = {"🔴 Занят": "занят", "🟢 Свободен": "свободен", "🟡 Авто": "авто"}
+WHO = "📋 Кто писал"
 
 KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[
-        [
-            KeyboardButton(text="/занят"),
-            KeyboardButton(text="/свободен"),
-            KeyboardButton(text="/авто"),
-        ],
-        [KeyboardButton(text="/кто")],
+        [KeyboardButton(text=title) for title in BUTTONS],
+        [KeyboardButton(text=WHO)],
     ],
     resize_keyboard=True,
 )
@@ -56,10 +64,12 @@ pending = {}     # ключ: (владелец, собеседник)
 last_reply = {}
 missed = {}      # кто ждёт ответа
 
+
 async def answer_later(message: Message, key, name: str, delay: int):
     await asyncio.sleep(delay)
     try:
-        await message.answer(random.choice(TEXTS).format(name=name))
+        text = random.choice(TEXTS).format(name=html.escape(name))
+        await message.answer(text, parse_mode="HTML")
         last_reply[key] = time.time()
     except Exception as error:
         print("Ошибка:", error)
@@ -78,19 +88,25 @@ async def show_id(message: Message):
 
 
 @dp.message(Command("start", "занят", "свободен", "авто"), F.from_user.id.in_(ALLOWED_IDS))
-async def set_mode(message: Message, command):
+@dp.message(F.text.in_(BUTTONS), F.from_user.id.in_(ALLOWED_IDS))
+async def set_mode(message: Message):
     owner = message.from_user.id
-    if command.command != "start":
-        modes[owner] = command.command
+    action = BUTTONS.get(message.text) or message.text.split()[0].lstrip("/")
+
+    if action != "start":
+        modes[owner] = action
         for key in list(last_reply):
             if key[0] == owner:
                 del last_reply[key]
         for key in list(pending):
             if key[0] == owner:
                 cancel(key)
+
     await message.answer(MODES[modes.get(owner, "авто")], reply_markup=KEYBOARD)
 
+
 @dp.message(Command("кто"), F.from_user.id.in_(ALLOWED_IDS))
+@dp.message(F.text == WHO, F.from_user.id.in_(ALLOWED_IDS))
 async def who(message: Message):
     lines = [
         f"• {name}: сообщений {count}, последнее в {when}"
@@ -98,6 +114,7 @@ async def who(message: Message):
         if owner == message.from_user.id
     ]
     await message.answer("\n".join(lines) or "Никто не ждёт ответа 🎉", reply_markup=KEYBOARD)
+
 
 @dp.business_message()
 async def on_message(message: Message, bot: Bot):
@@ -113,26 +130,23 @@ async def on_message(message: Message, bot: Bot):
         cancel(key)
         missed.pop(key, None)
         return
-    
-    text = (message.text or message.caption or "").lower()
-    if modes.get(owner, "авто") != "свободен" and any(word in text for word in URGENT):
+
+    mode = modes.get(owner, "авто")
+    if mode == "свободен":
+        return
+
+    text = message.text or message.caption or ""
+    if any(word in text.lower() for word in URGENT):
         try:
-            await bot.send_message(
-                owner,
-                f"🚨 СРОЧНО от {message.from_user.full_name}:\n{message.text or message.caption}",
-            )
+            await bot.send_message(owner, f"🚨 СРОЧНО от {message.from_user.full_name}:\n{text}")
             await message.answer("🤖 Передал шефу, что это срочно 🚨")
         except Exception as error:
             print("Ошибка:", error)
 
-    mode = modes.get(owner, "авто")
-    if mode != "свободен":
-        count = missed[key][1] if key in missed else 0
-        missed[key] = (message.from_user.full_name, count + 1, time.strftime("%H:%M"))
+    count = missed[key][1] if key in missed else 0
+    missed[key] = (message.from_user.full_name, count + 1, time.strftime("%H:%M"))
 
-    if mode == "свободен" or key in pending:
-        return
-    if time.time() - last_reply.get(key, 0) < PAUSE:
+    if key in pending or time.time() - last_reply.get(key, 0) < PAUSE:
         return
 
     delay = 0 if mode == "занят" else WAIT
