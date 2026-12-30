@@ -1,4 +1,5 @@
 .env
 modes.json
+schedules.json
 
 __pycache__/

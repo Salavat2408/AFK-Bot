@@ -1,14 +1,16 @@
 import asyncio
 import html
+import json
 import os
 import random
 import time
-import json
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from dotenv import load_dotenv
+
+import ai
 
 load_dotenv()
 ALLOWED_IDS = {int(x) for x in os.getenv("ALLOWED_IDS", "").split(",") if x.strip()}
@@ -17,11 +19,9 @@ PAUSE = 60 * 60    # не чаще раза в час одному челове�
 URGENT = ("срочно", "urgent", "shoshilinch")
 
 TEXTS = [
-    # курсив, имя скрыто
     "<i>Привет! Я виртуальный ассистент, а мой шеф — </i>"
     "<tg-spoiler>{name}</tg-spoiler><i>. Сейчас он занят.</i>",
 
-    # плов
     "🤖 <b>Автоответчик на связи</b>\n"
     "<blockquote>{name} сейчас занят</blockquote>\n"
     "<tg-spoiler>Наверное, опять ест плов 🍚</tg-spoiler>",
@@ -59,8 +59,6 @@ MODES = {
     "авто": "🟡 Авто: отвечаю, если ты молчишь 3 минуты.",
 }
 
-dp = Dispatcher()
-
 MODES_FILE = "modes.json"
 
 
@@ -77,10 +75,11 @@ def save_modes():
         json.dump(modes, file, ensure_ascii=False)
 
 
+dp = Dispatcher()
 modes = load_modes()     # режим каждого владельца
-pending = {}     # ключ: (владелец, собеседник)
+pending = {}             # ключ: (владелец, собеседник)
 last_reply = {}
-missed = {}      # кто ждёт ответа
+missed = {}              # кто ждёт ответа
 
 
 async def answer_later(message: Message, key, name: str, delay: int):
@@ -100,6 +99,18 @@ def cancel(key):
         task.cancel()
 
 
+def apply_mode(owner: int, mode: str):
+    modes[owner] = mode
+    save_modes()
+    ai.clear(owner)
+    for key in list(last_reply):
+        if key[0] == owner:
+            del last_reply[key]
+    for key in list(pending):
+        if key[0] == owner:
+            cancel(key)
+
+
 @dp.message(Command("id"))
 async def show_id(message: Message):
     await message.answer(f"Твой ID: {message.from_user.id}")
@@ -110,18 +121,10 @@ async def show_id(message: Message):
 async def set_mode(message: Message):
     owner = message.from_user.id
     action = BUTTONS.get(message.text) or message.text.split()[0].lstrip("/")
-
     if action != "start":
-        modes[owner] = action
-        save_modes()
-        for key in list(last_reply):
-            if key[0] == owner:
-                del last_reply[key]
-        for key in list(pending):
-            if key[0] == owner:
-                cancel(key)
-
-    await message.answer(MODES[modes.get(owner, "авто")], reply_markup=KEYBOARD)
+        apply_mode(owner, action)
+    mode = ai.current_mode(owner, modes.get(owner, "авто"))
+    await message.answer(MODES[mode], reply_markup=KEYBOARD)
 
 
 @dp.message(Command("кто"), F.from_user.id.in_(ALLOWED_IDS))
@@ -133,6 +136,29 @@ async def who(message: Message):
         if owner == message.from_user.id
     ]
     await message.answer("\n".join(lines) or "Никто не ждёт ответа 🎉", reply_markup=KEYBOARD)
+
+
+@dp.message(F.text, ~F.text.startswith("/"), F.from_user.id.in_(ALLOWED_IDS))
+async def talk(message: Message):
+    owner = message.from_user.id
+    try:
+        data = await ai.understand(message.text)
+        reply = data.get("reply") or "Понял."
+
+        if data["action"] == "mode" and data.get("mode") in MODES:
+            apply_mode(owner, data["mode"])
+        elif data["action"] == "schedule":
+            apply_mode(owner, "авто")
+            reply = ai.set_schedule(owner, data)
+
+        if data["action"] != "chat":
+            mode = ai.current_mode(owner, modes.get(owner, "авто"))
+            reply += f"\nСейчас: {MODES[mode]}"
+    except Exception as error:
+        print("Ошибка:", error)
+        reply = "Не получилось разобрать, попробуй ещё раз или нажми кнопку."
+
+    await message.answer(reply, reply_markup=KEYBOARD)
 
 
 @dp.business_message()
@@ -150,7 +176,7 @@ async def on_message(message: Message, bot: Bot):
         missed.pop(key, None)
         return
 
-    mode = modes.get(owner, "авто")
+    mode = ai.current_mode(owner, modes.get(owner, "авто"))
     if mode == "свободен":
         return
 
